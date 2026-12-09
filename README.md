@@ -89,6 +89,7 @@ cargo test --release                     # bundle 与卡目录一致；2000 局�
 python -B tools\selftest.py              # pyo3 接口和 clone 独立性
 cargo run --release --example bench -- data\bundle.json data\decks\fixtures.json 3000
 python -B tools\batch_bench.py --envs 2048 --threads 16
+python -B tools\rl_bench.py --envs 2048 --threads 16 --steps 1000  # README 性能表口径
 ```
 
 ## Python 用法

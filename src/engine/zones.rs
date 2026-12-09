@@ -179,6 +179,9 @@ impl Engine {
     /// run, release builds only keep the hand-id view and the rulebook-derived
     /// hand fields in sync (allocation-free); debug builds run the full check.
     pub fn ensure_entity_ids(&mut self) {
+        if self.entity_check_version == self.state_version {
+            return;
+        }
         #[cfg(not(debug_assertions))]
         {
             let mut odd = false;
@@ -198,10 +201,12 @@ impl Engine {
                 }
             }
             if !odd {
+                self.entity_check_version = self.state_version;
                 return;
             }
         }
         self.ensure_entity_ids_full();
+        self.entity_check_version = self.state_version;
     }
 
     pub fn ensure_entity_ids_full(&mut self) {

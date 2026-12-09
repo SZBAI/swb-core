@@ -203,6 +203,14 @@ impl Engine {
         if matches!(&ev.listener_sources, Some(v) if v.is_empty()) || !rb().has_listener_event(ev.etype) {
             return vec![];
         }
+        if let Some(ls) = &ev.listener_sources {
+            let any_relevant = ls.iter().any(|(_, _, _, cid)| {
+                rb().card(*cid).is_some_and(|card| card.listens_to(ev.etype))
+            });
+            if !any_relevant {
+                return vec![];
+            }
+        }
         let active = if matches!(ev.etype, EventType::TurnStarted | EventType::TurnEnded) {
             ev.player_index
         } else {

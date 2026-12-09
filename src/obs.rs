@@ -106,8 +106,7 @@ fn c8(x: i64) -> u8 {
 
 fn put_u16(buf: &mut [u8], at: usize, v: u32) {
     let v = v.min(u16::MAX as u32) as u16;
-    buf[at] = (v & 0xff) as u8;
-    buf[at + 1] = (v >> 8) as u8;
+    buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
 }
 
 pub fn encode(e: &Engine, perspective: i64, out: &mut [u8]) {
@@ -244,14 +243,27 @@ pub fn encode(e: &Engine, perspective: i64, out: &mut [u8]) {
     let _ = Rt::Ward;
 
     let pi = perspective as u8;
-    let h = &mut out[V1_OFF..V1_OFF + 8];
-    h[0] = OBS_VERSION;
-    h[1] = c8(me.graveyard.len() as i64);
-    h[2] = c8(op.graveyard.len() as i64);
-    h[3] = c8(e.public_log.iter().filter(|x| x.owner == pi).count() as i64);
-    h[4] = c8(e.public_log.iter().filter(|x| x.owner != pi).count() as i64);
-    h[5] = c8(me.banished.len() as i64);
-    h[6] = c8(op.banished.len() as i64);
+    out[V1_OFF] = OBS_VERSION;
+    out[V1_OFF + 1] = c8(me.graveyard.len() as i64);
+    out[V1_OFF + 2] = c8(op.graveyard.len() as i64);
+    let mut log_totals = [0i64; 2];
+    let mut log_written = [0usize; 2];
+    for x in e.public_log.iter().rev() {
+        let side = usize::from(x.owner != pi);
+        log_totals[side] += 1;
+        let i = log_written[side];
+        if i < LOG_SLOTS {
+            let b = LOG_OFF + (side * LOG_SLOTS + i) * LOG_W;
+            put_u16(out, b, x.card as u32);
+            out[b + 2] = x.kind;
+            out[b + 3] = x.turn;
+            log_written[side] += 1;
+        }
+    }
+    out[V1_OFF + 3] = c8(log_totals[0]);
+    out[V1_OFF + 4] = c8(log_totals[1]);
+    out[V1_OFF + 5] = c8(me.banished.len() as i64);
+    out[V1_OFF + 6] = c8(op.banished.len() as i64);
     for (side, p) in [me, op].iter().enumerate() {
         for (i, g) in p.graveyard.iter().rev().take(GY_SLOTS).enumerate() {
             let b = GY_OFF + (side * GY_SLOTS + i) * GY_W;
@@ -287,16 +299,6 @@ pub fn encode(e: &Engine, perspective: i64, out: &mut [u8]) {
             out[b + 2] = c8(f.value);
         }
     }
-    for side in 0..2usize {
-        let mine = side == 0;
-        let it = e.public_log.iter().rev().filter(|x| (x.owner == pi) == mine).take(LOG_SLOTS);
-        for (i, x) in it.enumerate() {
-            let b = LOG_OFF + (side * LOG_SLOTS + i) * LOG_W;
-            put_u16(out, b, x.card as u32);
-            out[b + 2] = x.kind;
-            out[b + 3] = x.turn;
-        }
-    }
 }
 
 fn encode_hand_slots(hand: &[HandCard], out: &mut [u8], turns_started: i64) {
@@ -316,17 +318,71 @@ fn encode_hand_slots(hand: &[HandCard], out: &mut [u8], turns_started: i64) {
     }
 }
 
+fn deck_id(d: &DeckEntry) -> u16 {
+    (d.card.index + 1).min(u16::MAX as u32) as u16
+}
+
+fn write_sorted_ids(ids: &[u16], out: &mut [u8]) {
+    for (i, &v) in ids.iter().enumerate() {
+        let b = i * 2;
+        out[b] = (v & 0xff) as u8;
+        out[b + 1] = (v >> 8) as u8;
+    }
+}
+
 fn encode_sorted_deck_bag(deck: &[DeckEntry], out: &mut [u8]) {
     let mut ids: [u16; V3_DECK_SLOTS] = [0; V3_DECK_SLOTS];
     let n = deck.len().min(V3_DECK_SLOTS);
     for (i, d) in deck.iter().take(n).enumerate() {
-        ids[i] = (d.card.index + 1).min(u16::MAX as u32) as u16;
+        ids[i] = deck_id(d);
     }
     ids[..n].sort_unstable();
-    for (i, &v) in ids[..n].iter().enumerate() {
-        let b = i * 2;
-        out[b] = (v & 0xff) as u8;
-        out[b + 1] = (v >> 8) as u8;
+    write_sorted_ids(&ids[..n], out);
+}
+
+/// Exact-sequence-validated sorted deck multiset cache for batch workers.
+/// Deck order itself is part of the validation key, so a hit never changes
+/// the encoded bytes; reordered decks simply miss and are sorted again.
+#[derive(Clone, Debug)]
+pub(crate) struct DeckBagCache {
+    len: usize,
+    valid: bool,
+    order: [u16; V3_DECK_SLOTS],
+    sorted: [u16; V3_DECK_SLOTS],
+}
+
+impl DeckBagCache {
+    pub(crate) fn new() -> Self {
+        DeckBagCache { len: 0, valid: false, order: [0; V3_DECK_SLOTS], sorted: [0; V3_DECK_SLOTS] }
+    }
+
+    pub(crate) fn update(&mut self, deck: &[DeckEntry]) {
+        let n = deck.len().min(V3_DECK_SLOTS);
+        let mut same = self.valid && self.len == n;
+        if same {
+            for (i, d) in deck.iter().take(n).enumerate() {
+                let id = deck_id(d);
+                if self.order[i] != id {
+                    same = false;
+                    break;
+                }
+            }
+        }
+        if same {
+            return;
+        }
+        self.order = [0; V3_DECK_SLOTS];
+        for (i, d) in deck.iter().take(n).enumerate() {
+            self.order[i] = deck_id(d);
+        }
+        self.sorted = self.order;
+        self.sorted[..n].sort_unstable();
+        self.len = n;
+        self.valid = true;
+    }
+
+    fn write_to(&self, out: &mut [u8]) {
+        write_sorted_ids(&self.sorted[..self.len], out);
     }
 }
 
@@ -336,13 +392,21 @@ fn encode_sorted_deck_bag(deck: &[DeckEntry], out: &mut [u8]) {
 ///   [976, 984)  pending choice source card + semantic flags + evo/sevo unlock flags
 ///   [984, 1024) reserved (0)
 pub fn encode_v3(e: &Engine, perspective: i64, out: &mut [u8]) {
+    encode_v3_with_bag(e, perspective, out, None);
+}
+
+pub(crate) fn encode_v3_with_bag(e: &Engine, perspective: i64, out: &mut [u8], deck_bag: Option<&DeckBagCache>) {
     debug_assert!(out.len() >= OBS_V3_SIZE);
     encode(e, perspective, &mut out[..OBS_SIZE]);
     out[OBS_SIZE..OBS_V3_SIZE].fill(0);
     let st = &e.state;
     let me = &st.players[perspective as usize];
     let op = &st.players[(1 - perspective) as usize];
-    encode_sorted_deck_bag(&me.deck, &mut out[V3_DECK_OFF..V3_DECK_OFF + V3_DECK_SLOTS * 2]);
+    if let Some(bag) = deck_bag {
+        bag.write_to(&mut out[V3_DECK_OFF..V3_DECK_OFF + V3_DECK_SLOTS * 2]);
+    } else {
+        encode_sorted_deck_bag(&me.deck, &mut out[V3_DECK_OFF..V3_DECK_OFF + V3_DECK_SLOTS * 2]);
+    }
 
     let mut src_card: u32 = 0;
     let mut cflags: u8 = 0;
@@ -391,13 +455,21 @@ pub fn encode_v3(e: &Engine, perspective: i64, out: &mut [u8]) {
 ///   [164, 176) oracle threat scalars
 ///   [176, 256) reserved (0)
 pub fn encode_oracle(e: &Engine, perspective: i64, out: &mut [u8]) {
+    encode_oracle_with_bag(e, perspective, out, None);
+}
+
+pub(crate) fn encode_oracle_with_bag(e: &Engine, perspective: i64, out: &mut [u8], deck_bag: Option<&DeckBagCache>) {
     debug_assert!(out.len() >= ORACLE_OBS_SIZE);
     out[..ORACLE_OBS_SIZE].fill(0);
     let st = &e.state;
     let me = &st.players[perspective as usize];
     let op = &st.players[(1 - perspective) as usize];
     encode_hand_slots(&op.hand, &mut out[0..72], op.turns_started);
-    encode_sorted_deck_bag(&op.deck, &mut out[72..152]);
+    if let Some(bag) = deck_bag {
+        bag.write_to(&mut out[72..152]);
+    } else {
+        encode_sorted_deck_bag(&op.deck, &mut out[72..152]);
+    }
     // Deck top is at the end (pop from back) or front? Check deck draw order; encode both top 3 safely via rev()
     // Note: in swb-core `deck.remove(0)` draws from index 0 (front). Take first 3!
     for (i, d) in me.deck.iter().take(3).enumerate() {

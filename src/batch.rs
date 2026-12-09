@@ -6,6 +6,7 @@
 //! caller-provided buffers (numpy arrays, later pinned host memory).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -16,14 +17,40 @@ use crate::env::{Env, ACTION_SIZE};
 use crate::obs::{self, OBS_SIZE, OBS_V3_SIZE, ORACLE_OBS_SIZE};
 use crate::state::Phase;
 
+/// `visited` keys are already full-width XXH64 state hashes; hashing them a
+/// second time with SipHash is pure overhead in the step hot loop.
+#[derive(Default)]
+struct IdentityHasher(u64);
+
+impl Hasher for IdentityHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ b as u64;
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+type VisitedMap = HashMap<u64, [u64; 2], BuildHasherDefault<IdentityHasher>>;
+
 pub struct Slot {
     pub env: Env,
     pub seed: u64,
     pub episodes: u64,
     pub error: u8,
     pub turn_key: (i64, i64, i64),
-    pub visited: HashMap<u64, [u64; 2]>,
+    visited: VisitedMap,
     pub last_hash: u64,
+    deck_bags: [obs::DeckBagCache; 2],
 }
 
 impl Slot {
@@ -34,8 +61,9 @@ impl Slot {
             episodes: 0,
             error: 0,
             turn_key: (-1, -1, -1),
-            visited: HashMap::new(),
+            visited: VisitedMap::default(),
             last_hash: 0,
+            deck_bags: [obs::DeckBagCache::new(), obs::DeckBagCache::new()],
         }
     }
 
@@ -63,79 +91,93 @@ pub struct Bufs {
     pub anti_loop: bool,
 }
 
-const FNV_PRIME: u64 = 0x100000001b3;
-const FNV_POW_WORDS: usize = 129;
+const XXH64_P1: u64 = 0x9e3779b185ebca87;
+const XXH64_P2: u64 = 0xc2b2ae3d27d4eb4f;
+const XXH64_P3: u64 = 0x165667b19e3779f9;
+const XXH64_P4: u64 = 0x85ebca77c2b2ae63;
+const XXH64_P5: u64 = 0x27d4eb2f165667c5;
 
-const fn fnv_word_powers() -> [u64; FNV_POW_WORDS] {
-    let p8 = FNV_PRIME.wrapping_pow(8);
-    let mut t = [1u64; FNV_POW_WORDS];
-    let mut i = 1;
-    while i < FNV_POW_WORDS {
-        t[i] = t[i - 1].wrapping_mul(p8);
-        i += 1;
-    }
-    t
-}
-/// `FNV_POW8[k] == FNV_PRIME^(8k) (mod 2^64)`.
-static FNV_POW8: [u64; FNV_POW_WORDS] = fnv_word_powers();
-
-/// FNV-1a. An all-zero 8-byte word only multiplies the state by `FNV_PRIME^8`,
-/// so runs of zero words (most of an observation) collapse into one multiply;
-/// the result is bit-identical to the byte-at-a-time loop.
 #[inline]
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    let mut gap: usize = 0;
-    let words = bytes.chunks_exact(8);
-    let tail = words.remainder();
-    for w in words {
-        if u64::from_ne_bytes(w.try_into().unwrap()) == 0 {
-            gap += 1;
-            continue;
+fn xxh64_round(acc: u64, input: u64) -> u64 {
+    acc.wrapping_add(input.wrapping_mul(XXH64_P2)).rotate_left(31).wrapping_mul(XXH64_P1)
+}
+
+#[inline]
+fn xxh64_merge_round(acc: u64, val: u64) -> u64 {
+    (acc ^ xxh64_round(0, val)).wrapping_mul(XXH64_P1).wrapping_add(XXH64_P4)
+}
+
+#[inline]
+fn u64le(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes[..8].try_into().unwrap())
+}
+
+/// XXH64 over the observation bytes. The anti-loop table only needs a stable
+/// state key; unlike byte-at-a-time FNV this processes the mostly-zero 896-byte
+/// observation in four parallel 64-bit lanes.
+fn obs_hash(bytes: &[u8]) -> u64 {
+    let len = bytes.len() as u64;
+    let mut h;
+    let mut rest = bytes;
+    if bytes.len() >= 32 {
+        let mut v1 = XXH64_P1.wrapping_add(XXH64_P2);
+        let mut v2 = XXH64_P2;
+        let mut v3 = 0;
+        let mut v4 = 0u64.wrapping_sub(XXH64_P1);
+        let mut chunks = bytes.chunks_exact(32);
+        for c in &mut chunks {
+            v1 = xxh64_round(v1, u64le(&c[0..]));
+            v2 = xxh64_round(v2, u64le(&c[8..]));
+            v3 = xxh64_round(v3, u64le(&c[16..]));
+            v4 = xxh64_round(v4, u64le(&c[24..]));
         }
-        while gap > 0 {
-            let s = gap.min(FNV_POW_WORDS - 1);
-            h = h.wrapping_mul(FNV_POW8[s]);
-            gap -= s;
-        }
-        for &b in w {
-            h = (h ^ b as u64).wrapping_mul(FNV_PRIME);
-        }
+        h = v1.rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18));
+        h = xxh64_merge_round(h, v1);
+        h = xxh64_merge_round(h, v2);
+        h = xxh64_merge_round(h, v3);
+        h = xxh64_merge_round(h, v4);
+        rest = chunks.remainder();
+    } else {
+        h = XXH64_P5;
     }
-    while gap > 0 {
-        let s = gap.min(FNV_POW_WORDS - 1);
-        h = h.wrapping_mul(FNV_POW8[s]);
-        gap -= s;
+    h = h.wrapping_add(len);
+    while rest.len() >= 8 {
+        h ^= xxh64_round(0, u64le(rest));
+        h = h.rotate_left(27).wrapping_mul(XXH64_P1).wrapping_add(XXH64_P4);
+        rest = &rest[8..];
     }
-    for &b in tail {
-        h = (h ^ b as u64).wrapping_mul(FNV_PRIME);
+    if rest.len() >= 4 {
+        h ^= (u32::from_le_bytes(rest[..4].try_into().unwrap()) as u64).wrapping_mul(XXH64_P1);
+        h = h.rotate_left(23).wrapping_mul(XXH64_P2).wrapping_add(XXH64_P3);
+        rest = &rest[4..];
     }
-    h
+    for &b in rest {
+        h ^= (b as u64).wrapping_mul(XXH64_P5);
+        h = h.rotate_left(11).wrapping_mul(XXH64_P1);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(XXH64_P2);
+    h ^= h >> 29;
+    h = h.wrapping_mul(XXH64_P3);
+    h ^ (h >> 32)
 }
 
 #[cfg(test)]
-mod fnv_tests {
+mod obs_hash_tests {
     #[test]
-    fn zero_runs_match_bytewise() {
-        fn slow(b: &[u8]) -> u64 {
-            let mut h: u64 = 0xcbf29ce484222325;
-            for &x in b {
-                h = (h ^ x as u64).wrapping_mul(0x100000001b3);
-            }
-            h
-        }
-        let mut v = vec![0u8; 3000];
-        let mut x: u64 = 7;
-        for n in [0usize, 1, 7, 8, 9, 15, 16, 896, 1024, 1025, 1100, 3000] {
-            for trial in 0..64u64 {
-                // mostly-zero buffers with a trial-dependent density of non-zero bytes
-                for b in v[..n].iter_mut() {
-                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                    *b = if (x >> 60) < trial % 16 { (x >> 33) as u8 } else { 0 };
-                }
-                assert_eq!(super::fnv1a_64(&v[..n]), slow(&v[..n]), "n={n} trial={trial}");
-            }
-        }
+    fn xxh64_empty_vector_and_zero_run_sensitivity() {
+        assert_eq!(super::obs_hash(b""), 0xef46db3751d8e999);
+        let mut a = vec![0u8; 1024];
+        let mut b = vec![0u8; 1024];
+        b[17] = 1;
+        assert_ne!(super::obs_hash(&a), super::obs_hash(&b));
+        a[895] = 2;
+        b[895] = 2;
+        assert_ne!(super::obs_hash(&a), super::obs_hash(&b));
+        assert_eq!(super::obs_hash(&a), super::obs_hash(&a.clone()));
     }
 }
 
@@ -183,13 +225,22 @@ fn write_obs_mask(s: &mut Slot, obs_out: &mut [u8], oracle_out: Option<&mut [u8]
                 legal_cnt += v as usize;
             }
             let dp = s.env.decision_player();
-            if obs_out.len() >= OBS_V3_SIZE {
-                obs::encode_v3(&s.env.core, dp, obs_out);
+            let encode_v3 = obs_out.len() >= OBS_V3_SIZE;
+            let has_oracle = oracle_out.is_some();
+            if encode_v3 || has_oracle {
+                for pi in 0..2 {
+                    s.deck_bags[pi].update(&s.env.core.state.players[pi].deck);
+                }
+            }
+            if encode_v3 {
+                let bag = &s.deck_bags[dp as usize];
+                obs::encode_v3_with_bag(&s.env.core, dp, obs_out, Some(bag));
             } else {
                 obs::encode(&s.env.core, dp, obs_out);
             }
             if let Some(or_buf) = oracle_out {
-                obs::encode_oracle(&s.env.core, dp, or_buf);
+                let bag = &s.deck_bags[(1 - dp) as usize];
+                obs::encode_oracle_with_bag(&s.env.core, dp, or_buf, Some(bag));
             }
             if anti_loop && s.env.core.state.phase != Phase::Mulligan {
                 let tk = (s.env.core.turn(), s.env.core.state.active_player, dp);
@@ -197,7 +248,7 @@ fn write_obs_mask(s: &mut Slot, obs_out: &mut [u8], oracle_out: Option<&mut [u8]
                     s.turn_key = tk;
                     s.visited.clear();
                 }
-                let h = fnv1a_64(&obs_out[..OBS_SIZE]);
+                let h = obs_hash(&obs_out[..OBS_SIZE]);
                 s.last_hash = h;
                 if let Some(tried) = s.visited.get(&h) {
                     let mut remaining = 0usize;

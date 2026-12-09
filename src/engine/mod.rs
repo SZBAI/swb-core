@@ -193,6 +193,8 @@ pub struct Engine {
     pub next_fid: u64,
     /// `_ensure_entity_ids` repairs performed (should stay 0).
     pub ensure_fixes: u64,
+    /// `state_version` covered by the latest successful entity-id pass.
+    pub entity_check_version: i64,
     /// Final state of board objects that left play, by object id (Python
     /// references in event metadata keep observing these objects).
     pub departed: Vec<BoardCard>,
@@ -252,6 +254,7 @@ impl Engine {
             events_emitted: 0,
             next_fid: 1,
             ensure_fixes: 0,
+            entity_check_version: -1,
             departed: vec![],
             next_oid: 1,
             detached: vec![],

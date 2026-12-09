@@ -217,6 +217,9 @@ pub fn determinize(env: &Env, viewer: i64, belief: &Belief, rng: &mut Rng) -> En
     }
     rng.shuffle(&mut w.core.pm(viewer).deck);
     w.core.rng.seed(rng.next_u64());
+    // Hidden definitions were replaced without an engine command; force the
+    // next entity pass to refresh rulebook-derived hand fields.
+    w.core.entity_check_version = -1;
     w
 }
 

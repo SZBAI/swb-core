@@ -213,7 +213,7 @@ impl Dict {
 macro_rules! dict {
     () => { $crate::val::Dict::new() };
     ($($k:literal => $v:expr),+ $(,)?) => {{
-        let mut d = $crate::val::Dict::new();
+        let mut d = $crate::val::Dict(Vec::with_capacity([$($k),*].len()));
         $( d.set($k, $v); )+
         d
     }};

@@ -3,3 +3,4 @@
 /python/*.dll
 __pycache__/
 *.pyc
+/python/*.so
