@@ -492,7 +492,7 @@ impl Engine {
             // Accelerate (激奏) plays the follower as a spell for event filters.
             "card_type" => "法术",
             "mode_id" => Val::Str(mode_def.mode_id.clone()),
-            "base_cost" => card.cost,
+            "base_cost" => mode_def.cost,
             "source_cost" => source_cost,
             "cost_changed" => source_cost != card.cost,
         };
@@ -544,7 +544,7 @@ impl Engine {
             "card_id" => card.card_id,
             "source" => snap.clone(),
             "mode_id" => Val::Str(mode_def.mode_id.clone()),
-            "base_cost" => card.cost,
+            "base_cost" => mode_def.cost,
             "source_cost" => source_cost,
             "cost_changed" => source_cost != card.cost,
         };

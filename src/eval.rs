@@ -508,7 +508,7 @@ pub fn evaluate_condition(cond: &Condition, ctx: Option<&EvalContext>) -> bool {
         C::BoardHasOtherCardWithEventSourceBaseCost => match ctx.event_source_base_cost {
             None => false,
             Some(c) => ctx.players.iter().any(|p| {
-                p.board.iter().any(|e| Some(e.entity_id()) != ctx.event_source_entity_id && e.definition().cost == c)
+                p.board.iter().any(|e| Some(e.entity_id()) != ctx.event_source_entity_id && e.effective_base_cost() == c)
             }),
         },
         C::TargetHasLastWords => target.map_or(false, entity_has_last_words),
