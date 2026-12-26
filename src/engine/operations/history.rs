@@ -1,6 +1,24 @@
 //! Select from destruction history, independent of the current graveyard.
 use super::*;
 
+/// Draw uniformly from physical destruction records, excluding all records
+/// of the selected name before the next draw.
+fn sample_distinct_history<T>(
+    rng: &mut crate::mt::Mt19937,
+    mut records: Vec<T>,
+    limit: usize,
+    name: impl Fn(&T) -> &str,
+) -> Vec<T> {
+    let mut selected = Vec::with_capacity(limit.min(records.len()));
+    while selected.len() < limit && !records.is_empty() {
+        let index = rng.choice_index(records.len());
+        let chosen = records.swap_remove(index);
+        records.retain(|record| name(record) != name(&chosen));
+        selected.push(chosen);
+    }
+    selected
+}
+
 impl Engine {
     /// `_destroyed_follower_choices`.
     fn destroyed_follower_pool(&self, effect: &OpRef, fid: u64) -> RuleResult<Vec<(i64, Card)>> {
@@ -96,15 +114,6 @@ impl Engine {
             let hc = recs.iter().map(|r| r.effective_cost()).max().unwrap();
             recs.retain(|r| r.effective_cost() == hc);
         }
-        if effect.distinct_card_names {
-            let mut out: Vec<DestroyedAmuletRecord> = vec![];
-            for r in recs {
-                if !out.iter().any(|o| o.definition.name == r.definition.name) {
-                    out.push(r);
-                }
-            }
-            recs = out;
-        }
         if recs.is_empty() {
             if let Some(tk) = &effect.target_key {
                 self.bind_targets(fid, tk, &[], effect, None)?;
@@ -112,7 +121,11 @@ impl Engine {
             return Ok(());
         }
         let k = (effect.amount.max(0) as usize).min(slots as usize).min(recs.len());
-        let selected = self.rng.sample(&recs, k);
+        let selected = if effect.distinct_card_names {
+            sample_distinct_history(&mut self.rng, recs, k, |r| r.definition.name.as_ref())
+        } else {
+            self.rng.sample(&recs, k)
+        };
         let mut ids = vec![];
         for r in selected {
             let def = r.definition;
@@ -154,24 +167,25 @@ impl Engine {
             r.owner == controller
                 && effect.history_filter.as_ref().is_none_or(|f| hand_filter_matches_card(f, r.definition))
         });
-        if effect.distinct_card_names {
-            let mut out: Vec<DestroyedFollowerRecord> = vec![];
-            for r in recs {
-                if !out.iter().any(|o| o.definition.name == r.definition.name) {
-                    out.push(r);
-                }
-            }
-            recs = out;
-        }
         if recs.is_empty() {
             return Ok(());
         }
         let k = (effect.amount.max(0) as usize).min(recs.len());
-        // Destroyed-follower history is public: the copies are face down, but both
-        // players know the candidates they were drawn from.
-        let candidates: Vec<Card> = recs.iter().map(|r| r.definition).collect();
-        let selected = self.rng.sample(&recs, k);
-        let selection = if k > 1 { CopySelection::Group(self.state.next_entity_id) } else { CopySelection::Independent };
+        // Preserve the distinct-name public candidate set used for hidden
+        // world reconstruction, independently of the actual physical draw.
+        let mut candidates: Vec<Card> = Vec::new();
+        for r in &recs {
+            if !effect.distinct_card_names || !candidates.iter().any(|c| c.name == r.definition.name) {
+                candidates.push(r.definition);
+            }
+        }
+        let selected = if effect.distinct_card_names {
+            sample_distinct_history(&mut self.rng, recs, k, |r| r.definition.name.as_ref())
+        } else {
+            self.rng.sample(&recs, k)
+        };
+        let selection =
+            if selected.len() > 1 { CopySelection::Group(self.state.next_entity_id) } else { CopySelection::Independent };
         for r in selected {
             let def = r.definition;
             let origin = origin_for_added_card(def);
