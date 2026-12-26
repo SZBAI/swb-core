@@ -38,7 +38,7 @@ Rust 调用方需要重新编译，重置、枚举合法动作和编码观察等
 
 ## 快速开始
 
-在仓库根目录使用 stable Rust。首次构建需要取得 Cargo.lock 锁定的依赖。依赖已缓存时可以加 `--offline`。只验证规则包无需 Python。
+用 [rustup](https://rustup.rs) 安装 Rust，在仓库根目录执行命令时会自动使用 [rust-toolchain.toml](rust-toolchain.toml) 固定的 1.97.1。Windows 上的 Rust 1.101.0 无法编译 Python 扩展。首次构建需要取得 Cargo.lock 锁定的依赖。依赖已缓存时可以加 `--offline`。只验证规则包无需 Python。
 
 ```sh
 cargo run --locked --no-default-features --example check_bundle -- data/bundle.json
