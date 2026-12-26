@@ -30,7 +30,7 @@ def asset(name):
     return next((p for p in paths if p.is_file()), paths[0]).read_bytes()
 
 
-BUNDLE_DIGEST = "a372c97164217b5577b92cc7c23d520670ed5a216eb39fe866add247d53b74b4"
+BUNDLE_DIGEST = "5df0ca698641d46d7b6fdb460c7290e2e2af3ac8a929abf062468df65dc4045e"
 if hasattr(LIB, "swb_bundle_id"):
     LIB.swb_bundle_id.argtypes = [U]
     LIB.swb_bundle_id.restype = U

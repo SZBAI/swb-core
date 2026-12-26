@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FILE = ROOT.parent / "swb-core/data/bundle.json"
-DIGEST = "a372c97164217b5577b92cc7c23d520670ed5a216eb39fe866add247d53b74b4"
+DIGEST = "5df0ca698641d46d7b6fdb460c7290e2e2af3ac8a929abf062468df65dc4045e"
 BITS = dict(zip("疾驰 突进 守护 必杀 潜行 吸血 屏障 威慑 灵气".split(), range(9)))
 BITS.update({"毁灭": 3, "虹吸": 5})
 
