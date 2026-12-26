@@ -19,9 +19,11 @@
 
 ### 环境要求
 
-- Linux x86-64（含 WSL2）：Blood 0.0.21、Clang 18+、Python 3.10+
-- Windows x86-64：PowerShell 7、Blood 0.0.22、官方 LLVM（`winget install LLVM.LLVM`）、Python 3.12
+- Linux x86-64（含 WSL2）：Blood 0.0.23、Clang 18+、Python 3.10+
+- Windows x86-64：PowerShell 7、Blood 0.0.23、官方 LLVM（`winget install LLVM.LLVM`）、Python 3.12
 - 可选：并列检出的 `../swb-core` 与 Rust 工具链（仅用于重新生成规则表或双引擎差分验证）
+
+Blood 0.0.23 将编译缓存移至工作区之外；如设置 `BLOOD_CACHE_DIR`，请使用检出目录之外的路径。现有基准记录保留各自实测的编译器版本。
 
 ### 构建与验证
 

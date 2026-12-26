@@ -1,5 +1,6 @@
 Package {
     name: "swb"
+    toolchain: "0.0.23"
     ffi: Ffi {
         symbols: ["swb_*"]
         common: Link { c_sources: ["_swb_host.c"] }
