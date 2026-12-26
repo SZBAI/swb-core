@@ -67,6 +67,14 @@ def _balance(bundle):
             "unexpected baseline for Holy Knight")
     row.update(turn_scope="owner_turn", once_per_turn=True)
 
+    # Official FAQ: Water Mirror's +1/+1 resolves before Krulle's crest.
+    # Summoned followers must remain in play until the spell finishes.
+    rule, = (r for r in bundle["rules"] if r["card_id"] == 10813310 and r["trigger"] == "play")
+    summon, buff = rule["operations"]
+    require(summon["kind"] == "summon_from_deck" and buff["kind"] == "buff_unit",
+            "unexpected baseline for Water Mirror")
+    summon["simultaneous_with_next"] = True
+
 
 def apply(bundle):
     """Return a fresh bundle. Existing card indices and the input stay intact."""

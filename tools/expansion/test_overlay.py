@@ -37,7 +37,7 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply(self.current)
 
-    def test_legacy_tokens_and_only_one_changed_listener(self):
+    def test_legacy_tokens_and_reviewed_rule_changes(self):
         for key, rows in self.source.items():
             if not isinstance(rows, list):
                 continue
@@ -46,6 +46,9 @@ class ReleaseTests(unittest.TestCase):
                 listener, = dict(expected)[10361120]
                 self.assertEqual((listener["turn_scope"], listener["once_per_turn"]), ("any_turn", False))
                 listener.update(turn_scope="owner_turn", once_per_turn=True)
+            if key == "rules":
+                rule, = (r for r in expected if r["card_id"] == 10813310 and r["trigger"] == "play")
+                rule["operations"][0]["simultaneous_with_next"] = True
             self.assertEqual(self.current[key][:len(rows)], expected, key)
 
     def test_inventory_and_printed_values(self):

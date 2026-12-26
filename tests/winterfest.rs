@@ -49,7 +49,7 @@ fn winter_bundle_inventory_and_v4_vocab() {
     let b = winter();
     assert_eq!(b.cards.len(), 1064);
     assert_eq!(b.cards.iter().filter(|c| c.is_collectible).count(), 965);
-    assert_eq!(b.rules_sha256, "84c7c9ac27d108eb6e5655c233412dee7ec09a9a076fac8247a0095ce9ebc4e3");
+    assert_eq!(b.rules_sha256, "cccb086b1919c3439770f3b6303b650c618e8fb2b6c63fb7d49146fb95c31e47");
     // Balance adjustment: Holy Knight (10361120) listener is now owner_turn + once_per_turn.
     let hk = b.listeners_for(10361120);
     assert_eq!(hk.len(), 1);
@@ -236,4 +236,38 @@ fn add_card_to_enemy_hand_respects_enemy_leader_target() {
     assert_eq!(e.p(0).hand.len(), own_before + 2);
     assert_eq!(e.p(1).hand.len(), opp_before + 1);
     assert_eq!(e.p(1).hand.last().unwrap().card_id(), 90021350);
+}
+
+#[test]
+fn water_mirror_buffs_summons_before_krulle_crest() {
+    let b = winter();
+    for crest in [false, true] {
+        let mut e = blank_engine(1, 2, 10001130, 10001130);
+        let existing =
+            e.summon_follower_to_board(0, b.card(10001130).unwrap(), "effect_summon", CardOrigin::Token).unwrap();
+        e.settle().unwrap();
+        let before = e.find_unit(existing).unwrap();
+        let expected_existing = (before.attack + 1, before.health + 1);
+        if crest {
+            e.add_emblem_to_player(0, b.emblem_def("krulle_heir_to_unkilling").unwrap(), b.card(10314110).unwrap())
+                .unwrap();
+        }
+        let ids = [10011110, 10111110, 10001130, 10001130];
+        e.pm(0).deck = ids.iter().map(|&id| DeckEntry::plain(b.card(id).unwrap())).collect::<Vec<_>>().into();
+        play_card(&mut e, 10813310, "normal");
+        let existing = e.find_unit(existing).unwrap();
+        assert_eq!((existing.attack, existing.health), expected_existing);
+        let mut summoned: Vec<_> = e
+            .p(0)
+            .board
+            .iter()
+            .filter_map(BoardCard::as_unit)
+            .filter(|u| u.definition.card_id != 10001130)
+            .map(|u| (u.definition.card_id, u.attack, u.health))
+            .collect();
+        summoned.sort_unstable();
+        let bonus = if crest { 0 } else { 1 };
+        assert_eq!(summoned, vec![(10011110, 1 + bonus, 1 + bonus), (10111110, 2 + bonus, 1 + bonus)]);
+        assert!(e.state.destroyed_followers.is_empty());
+    }
 }
