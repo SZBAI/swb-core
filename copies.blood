@@ -191,12 +191,14 @@ priv fn history_choices(mut g:Battle,f:Frame,op:Instruction,amount:u64) {
     let shrines=k==OP_SUMMON_DESTROYED_AMULETS
     let summon=shrines || k==OP_SUMMON_DESTROYED_FOLLOWERS
     let insert=k==OP_COPY_DESTROYED_FOLLOWERS_TO_DECK
+    let weighted=(op.flags&F_DISTINCT_CARD_NAMES)!=0 && (shrines || k==OP_COPY_DESTROYED_FOLLOWERS_TO_HAND)
     let limit=if summon { std.num.min(amount,5-g.players[s].count) } else { amount }
     if limit==0 { return }
     let count=if shrines { std.num.min(g.players[s].history.lost,64) } else { std.num.min(g.players[s].history.dead,256) }
     let selected:[u16;256]=[0;256]
     let names:[u64;64]=[0;64]
     let size:u64=0
+    let unique:u64=0
     let high:u64=0
     let filter=FILTERS[op.filter.to_u64()]
     for j in 0..count {
@@ -209,24 +211,53 @@ priv fn history_choices(mut g:Battle,f:Frame,op:Instruction,amount:u64) {
         if (op.flags&F_HIGHEST_BASE_COST_ONLY)!=0 && cost!=high {
             if cost<high { continue }
             size=0
+            unique=0
             high=cost
             for x in mut names { x=0 }
         }
         if (op.flags&F_DISTINCT_CARD_NAMES)!=0 {
             let name=info.name.to_u64()
             let bit:u64=1<<(name&63)
-            if (names[name>>6]&bit)!=0 { continue }
-            names[name>>6]=names[name>>6]|bit
+            if (names[name>>6]&bit)!=0 {
+                if !weighted { continue }
+            } else {
+                names[name>>6]=names[name>>6]|bit
+                unique+=1
+            }
         }
         selected[size]=j.to_u16()
         size+=1
     }
     if size==0 { return }
-    let n=if insert { limit } else { std.num.min(limit,size) }
-    if (g.seeded==0) && size>1 { g.chance=1
+    let choices=if weighted { unique } else { size }
+    let n=if insert { limit } else { std.num.min(limit,choices) }
+    if (g.seeded==0) && choices>1 { g.chance=1
         return }
     let order:[u64;256]=[0;256]
-    if (g.seeded!=0) {
+    if weighted {
+        // Select physical death records, then remove every record with the
+        // same name before drawing the next card.
+        let remaining=size
+        for i in 0..n {
+            let pos=if g.seeded!=0 { g.random.below(remaining) } else { 0 }
+            let j=selected[pos].to_u64()
+            order[i]=j
+            let r=if shrines { g.players[s].history.shrines[j] } else { g.players[s].history.casualties[j] }
+            let name=BOOK[r.token.to_u64()].name
+            remaining-=1
+            selected[pos]=selected[remaining]
+            let kept:u64=0
+            for x in 0..remaining {
+                let y=selected[x].to_u64()
+                let r2=if shrines { g.players[s].history.shrines[y] } else { g.players[s].history.casualties[y] }
+                if BOOK[r2.token.to_u64()].name!=name {
+                    selected[kept]=selected[x]
+                    kept+=1
+                }
+            }
+            remaining=kept
+        }
+    } else if g.seeded!=0 {
         if insert { for i in 0..n { order[i]=g.random.below(size) } }
         else { assert sample_indices(mut g.random,size,mut order[0..n]) }
     }
@@ -234,7 +265,7 @@ priv fn history_choices(mut g:Battle,f:Frame,op:Instruction,amount:u64) {
     // A reused label must not inherit the exits of the draw which held it.
     if group!=0 { g.players[s].copy_pool=copy_groups(g.players[s],0) }
     for i in 0..n {
-        let j=selected[order[i]].to_u64()
+        let j=if weighted { order[i] } else { selected[order[i]].to_u64() }
         let record=if shrines { g.players[s].history.shrines[j] } else { g.players[s].history.casualties[j] }
         let card=BOOK[record.token.to_u64()].packed
         if insert {

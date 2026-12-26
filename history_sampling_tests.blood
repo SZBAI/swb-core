@@ -1,0 +1,52 @@
+namespace swb
+
+// Cygames FAQ: select a physical destroyed card before excluding its name.
+test "history_sampling::distinct_draws_weight_physical_records" {
+    let ids:[[u64;3];2]=[[10001110,10011110,10111110],[10062210,10161210,10163210]]
+    let copies:[u64;3]=[12,3,1]
+    for case in 0..2 {
+        let first_a:u64=0
+        let second_b_given_a:u64=0
+        for seed in 0..300 {
+            let spec=LiveSpec {
+                seed:seed, first:0, turn:.Some(13),
+                me:LiveSide {class_id:if case==0 { 7 } else { 6 },
+                    pp:10,max_pp:10,turns_started:7,
+                    hand:if case==0 { [10572310,10001130] } else { [10664110] },
+                    deck:[10001130,10001130]},
+                opp:LiveSide {class_id:2,turns_started:6,deck_count:20}
+            }
+            for i in 0..3 {
+                for _ in 0..copies[i] {
+                    spec.me.destroyed.push(LiveDestroyed {
+                        card:ids[case][i].to_i64(),turn:9,cause:"effect_destroy"
+                    })
+                }
+            }
+            let .Some(e)=build_live(spec) else { assert false
+                return }
+            assert e.state.step(1)
+            let selected:[u64;2]=[0;2]
+            if case==0 {
+                assert e.state.step(45)
+                assert e.state.players[0].cards==2
+                selected[0]=e.state.players[0].hand[0]>>32
+                selected[1]=e.state.players[0].hand[1]>>32
+            } else {
+                assert e.state.players[0].count==3
+                selected[0]=e.state.players[0].board[1].id
+                selected[1]=e.state.players[0].board[2].id
+            }
+            assert selected[0]!=selected[1]
+            for id in selected {
+                assert id==ids[case][0] || id==ids[case][1] || id==ids[case][2]
+            }
+            if selected[0]==ids[case][0] {
+                first_a+=1
+                if selected[1]==ids[case][1] { second_b_given_a+=1 }
+            }
+        }
+        assert first_a>=195 && first_a<=255
+        assert second_b_given_a*100>=first_a*65 && second_b_given_a*100<=first_a*85
+    }
+}
